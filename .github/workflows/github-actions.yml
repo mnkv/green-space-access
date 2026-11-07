@@ -1,0 +1,17 @@
+name: green-space-access
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@v6
+      - name: Lint
+        run: uv run --with pytest --with ruff ruff check src --select E9,F63,F7,F82
+      - name: Test
+        run: uv run --with pytest --with ruff pytest
