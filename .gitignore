@@ -6,3 +6,9 @@ cache
 .ruff_cache
 .vscode
 __pycache__
+.DS_Store
+*.py[cod]
+build/
+dist/
+*.egg-info/
+/config.json

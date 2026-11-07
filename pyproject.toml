@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "green-space-access"
+version = "0.1.0"
+description = "Analyse walking access to greenspace."
+dependencies = [
+    "cyclopts",
+]
+
+[project.scripts]
+green-space-access = "cli.main:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["cli*", "green_space_access*"]
