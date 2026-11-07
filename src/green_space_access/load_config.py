@@ -12,8 +12,11 @@ def load_config(path):
 
 
 class LoadConfig:
-    def __init__(self, data):
+    def __init__(self, data, depth=0, max_depth=10):
+        if depth > max_depth:
+            raise ValueError(f"Config nesting exceeds the maximum depth of {max_depth}")
+
         for key, value in data.items():
             if isinstance(value, dict):
-                value = LoadConfig(value)
+                value = LoadConfig(value, depth + 1, max_depth)
             setattr(self, key, value)
