@@ -10,7 +10,7 @@ def config_file(tmp_path):
     path.write_text(
         json.dumps(
             {
-                "green_space_access_path": {
+                "green_space_access": {
                     "path": "datasets/access_points.gpkg",
                     "id_column": "id",
                     "geometry_column": "geometry",
