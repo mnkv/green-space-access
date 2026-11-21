@@ -1,10 +1,8 @@
 """ Geospatial processing of data."""
 
-import pandas as pd
 import geopandas as gpd
 import osmnx as ox
-import networkx as nx 
-import numpy as np
+import networkx as nx
 import pyogrio
 
 def process_data(config, output_dir, region, batch_size=10):
