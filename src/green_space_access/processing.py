@@ -3,40 +3,94 @@
 import geopandas as gpd
 import osmnx as ox
 import networkx as nx
+import pandas as pd
 import pyogrio
+import pyarrow.parquet as pq
+from pathlib import Path
+import shutil
 
-def process_data(config, output_dir, region, batch_size=10):
+def process_data(config, output_dir, region=None, batch_size=10):
+    """Write centroid distances and densities as partitioned Parquet output."""
+    if region is None:
+        raise ValueError("region must be provided")
+    if batch_size <= 0:
+        raise ValueError("batch_size must be greater than zero")
+
     graph_walk = ox.project_graph(ox.graph_from_place(region, network_type="walk"), to_crs="EPSG:27700")
     green_access_points_gdf = gpd.read_file(config.green_space_access.path, columns=[config.green_space_access.id_column, "geometry"]).to_crs(graph_walk.graph["crs"])
     distances = _get_distances(graph_walk, green_access_points_gdf)
+    densities = _get_population_density_dict(config.population_density, batch_size)
 
-    centroid_nodes = _get_population_centroids_shortest_path(graph_walk, config, batch_size)
+    output_root = Path(output_dir) / "centroid_access"
+    if output_root.exists():
+        shutil.rmtree(output_root)
+    output_root.mkdir(parents=True)
 
-    centroid_nodes_with_access = {
+    batch_number = 0
+    for centroid_nodes in _iter_population_centroid_batches(graph_walk, config, batch_size):
+        centroid_distances = _get_centroid_access_distances(distances, centroid_nodes)
+        rows = [
+            {
+                "centroid_id": centroid_id,
+                "walking_distance_m": distance,
+                "population_density": densities.get(centroid_id),
+                "access_status": "Accessible" if distance is not None else "NotAccessible",
+            }
+            for centroid_id, distance in centroid_distances.items()
+        ]
+        _write_access_batch(output_root, pd.DataFrame(rows), batch_number)
+        batch_number += 1
+
+    return output_root
+
+def _get_population_density_dict(source, batch_size):
+    """Load population density values into a centroid ID lookup dictionary."""
+    density_by_id = {}
+    path = Path(source.path)
+
+    if path.suffix.lower() == ".parquet":
+        parquet_file = pq.ParquetFile(path)
+        for batch in parquet_file.iter_batches(
+            batch_size=batch_size,
+            columns=[source.id_column, source.value],
+        ):
+            frame = batch.to_pandas()
+            density_by_id.update(
+                zip(frame[source.id_column], frame[source.value])
+            )
+        return density_by_id
+
+    feature_count = pyogrio.read_info(path)["features"]
+    for start in range(0, feature_count, batch_size):
+        frame = gpd.read_file(
+            path,
+            rows=slice(start, start + batch_size),
+            columns=[source.id_column, source.value],
+        )
+        density_by_id.update(
+            zip(frame[source.id_column], frame[source.value])
+        )
+    return density_by_id
+
+def _write_access_batch(output_root, batch, batch_number):
+    """Write a centroid batch to its accessible or inaccessible Parquet partition."""
+    for access_status, partition in batch.groupby("access_status", sort=False):
+        partition_dir = output_root / f"access_status={access_status}"
+        partition_dir.mkdir(parents=True, exist_ok=True)
+        partition.to_parquet(
+            partition_dir / f"part-{batch_number:05d}.parquet",
+            index=False,
+        )
+
+def _get_centroid_access_distances(distances, centroid_nodes):
+    """Map centroid IDs to their shortest walking distance or None."""
+    return {
         centroid_id: distances.get(node_id)
         for centroid_id, node_id in centroid_nodes.items()
     }
-    
-
-    # Load the walking network and greenspace access points, then snap the access
-    # points to nearby walkable network nodes.
-    # Run one multi-source shortest-path search from the access-point nodes,
-    # capped at 800 m (0.8 km); reverse a directed graph so distances represent
-    # travel from LSOAs toward access points.
-    # Then load population-weighted centroids and LSOA identifiers in batches.
-    # Snap each batch of centroids to nearby network nodes and look up their
-    # nearest-access distances. Multiple LSOAs may share a snapped node and distance.
-    # >> Include point-to-node connector distances when checking the 800 m threshold.
-    # Use a CRS with metres as its units and include enough network coverage for
-    # routes to cross the region boundary; the 800 m threshold approximates a
-    # 10-minute walk at an assumed 4.8 km/h, not a 10 km buffer.
-    # Mark an LSOA accessible only when its estimated walking distance is <= 800 m;
-    # distances above 800 m (or nodes not reached within the search cutoff) are
-    # not accessible within 10 minutes.
-    # Save each processed batch under output_dir, then release it before continuing.
-    pass
 
 def _get_distances(graph, points):
+    """Find each reachable network node within the 800 metre access cutoff."""
     node_ids = set(ox.distance.nearest_nodes(
         graph,
         X=points.geometry.x,
@@ -52,13 +106,13 @@ def _get_distances(graph, points):
 
     return distances
 
-def _get_population_centroids_shortest_path(graph, config, batch_size):
+def _iter_population_centroid_batches(graph, config, batch_size):
+    """Yield dictionaries that snap one batch of centroid IDs to network nodes."""
     if batch_size <= 0:
         raise ValueError("batch_size must be greater than zero")
 
     source = config.population_centroids
     feature_count = pyogrio.read_info(source.path)["features"]
-    centroid_nodes = {}
 
     for start in range(0, feature_count, batch_size):
         population_centroids = gpd.read_file(
@@ -73,6 +127,4 @@ def _get_population_centroids_shortest_path(graph, config, batch_size):
             Y=population_centroids.geometry.y,
         )
 
-        centroid_nodes.update(zip(population_centroids[source.id_column], node_ids))
-
-    return centroid_nodes
+        yield dict(zip(population_centroids[source.id_column], node_ids))

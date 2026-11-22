@@ -1,16 +1,21 @@
 import geopandas as gpd
 import networkx as nx
 import pytest
+import pandas as pd
 from types import SimpleNamespace
 
 from green_space_access.processing import (
+    _get_centroid_access_distances,
     _get_distances,
-    _get_population_centroids_shortest_path,
+    _get_population_density_dict,
+    _iter_population_centroid_batches,
+    _write_access_batch,
 )
 
 
 @pytest.fixture
 def graph():
+    """Create a small directed walking network for processing tests."""
     graph = nx.MultiDiGraph(crs="EPSG:27700")
     graph.add_node(101, x=530_000, y=180_000)
     graph.add_node(202, x=530_100, y=180_000)
@@ -27,6 +32,7 @@ def graph():
 
 @pytest.fixture
 def access_points():
+    """Create green-space access points for the test walking network."""
     return gpd.GeoDataFrame(
         geometry=gpd.points_from_xy(
             [530_000, 530_100],
@@ -39,6 +45,7 @@ def access_points():
 def test_get_distances_returns_nearest_access_distance_with_800m_cutoff(
     graph, access_points
 ):
+    """Verify nearest distances are returned while excluding nodes beyond 800 metres."""
     distances = _get_distances(graph, access_points)
 
     assert distances == {
@@ -49,9 +56,73 @@ def test_get_distances_returns_nearest_access_distance_with_800m_cutoff(
     }
 
 
-def test_get_population_centroids_shortest_path_reads_batches_and_snaps_them(
+def test_get_centroid_access_distances_maps_missing_nodes_to_none():
+    """Verify centroid nodes outside the distance result map to None."""
+    distances = {101: 0, 202: 800}
+    centroid_nodes = {
+        "area-1": 101,
+        "area-2": 202,
+        "area-3": 303,
+    }
+
+    assert _get_centroid_access_distances(distances, centroid_nodes) == {
+        "area-1": 0,
+        "area-2": 800,
+        "area-3": None,
+    }
+
+
+def test_get_population_density_dict_reads_in_batches(tmp_path):
+    """Verify density records are loaded in batches and indexed by centroid ID."""
+    density_path = tmp_path / "density.gpkg"
+    densities = gpd.GeoDataFrame(
+        {
+            "area_id": ["area-1", "area-2"],
+            "population_density": [12.5, 20.0],
+        },
+        geometry=gpd.points_from_xy([530_000, 530_100], [180_000, 180_000]),
+        crs="EPSG:27700",
+    )
+    densities.to_file(density_path, driver="GPKG")
+    source = SimpleNamespace(
+        path=density_path,
+        id_column="area_id",
+        value="population_density",
+    )
+
+    assert _get_population_density_dict(source, batch_size=1) == {
+        "area-1": 12.5,
+        "area-2": 20.0,
+    }
+
+
+def test_write_access_batch_partitions_output(tmp_path):
+    """Verify batches are written to separate access-status Parquet directories."""
+    batch = pd.DataFrame(
+        {
+            "centroid_id": ["area-1", "area-2"],
+            "walking_distance_m": [300, None],
+            "population_density": [12.5, 20.0],
+            "access_status": ["Accessible", "NotAccessible"],
+        }
+    )
+
+    _write_access_batch(tmp_path, batch, 0)
+
+    accessible = pd.read_parquet(
+        tmp_path / "access_status=Accessible" / "part-00000.parquet"
+    )
+    not_accessible = pd.read_parquet(
+        tmp_path / "access_status=NotAccessible" / "part-00000.parquet"
+    )
+    assert accessible["centroid_id"].tolist() == ["area-1"]
+    assert not_accessible["centroid_id"].tolist() == ["area-2"]
+
+
+def test_iter_population_centroid_batches_reads_batches_and_snaps_them(
     graph, tmp_path
 ):
+    """Verify centroid files are read and snapped one batch at a time."""
     centroids_path = tmp_path / "centroids.gpkg"
     centroids = gpd.GeoDataFrame(
         {"area_id": ["area-1", "area-2", "area-3"]},
@@ -69,23 +140,22 @@ def test_get_population_centroids_shortest_path_reads_batches_and_snaps_them(
         )
     )
 
-    centroid_nodes = _get_population_centroids_shortest_path(
-        graph, config, batch_size=1
-    )
+    batches = list(_iter_population_centroid_batches(graph, config, batch_size=1))
 
-    assert centroid_nodes == {
-        "area-1": 1,
-        "area-2": 202,
-        "area-3": 2,
-    }
+    assert batches == [
+        {"area-1": 1},
+        {"area-2": 202},
+        {"area-3": 2},
+    ]
 
 
-def test_get_population_centroids_shortest_path_rejects_nonpositive_batch_size(
+def test_iter_population_centroid_batches_rejects_nonpositive_batch_size(
     graph, tmp_path
 ):
+    """Verify an invalid batch size raises an explanatory error."""
     config = SimpleNamespace(
         population_centroids=SimpleNamespace(path=tmp_path / "unused.gpkg")
     )
 
     with pytest.raises(ValueError, match="batch_size must be greater than zero"):
-        _get_population_centroids_shortest_path(graph, config, batch_size=0)
+        list(_iter_population_centroid_batches(graph, config, batch_size=0))
