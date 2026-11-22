@@ -5,6 +5,7 @@ import pandas as pd
 from types import SimpleNamespace
 
 from green_space_access.processing import (
+    _build_access_batch,
     _get_centroid_access_distances,
     _get_distances,
     _get_population_density_dict,
@@ -70,6 +71,30 @@ def test_get_centroid_access_distances_maps_missing_nodes_to_none():
         "area-2": 800,
         "area-3": None,
     }
+
+
+def test_build_access_batch_combines_distances_and_densities():
+    """Verify batch rows include distance, density, and the access status."""
+    batch = _build_access_batch(
+        {"area-1": 300, "area-2": None, "area-3": 800},
+        {"area-1": 12.5, "area-2": 20.0},
+    )
+
+    records = batch.to_dict("records")
+    assert records[0] == {
+        "centroid_id": "area-1",
+        "walking_distance_m": 300,
+        "population_density": 12.5,
+        "access_status": "Accessible",
+    }
+    assert pd.isna(records[1]["walking_distance_m"])
+    assert records[1]["centroid_id"] == "area-2"
+    assert records[1]["population_density"] == 20.0
+    assert records[1]["access_status"] == "NotAccessible"
+    assert records[2]["centroid_id"] == "area-3"
+    assert records[2]["walking_distance_m"] == 800
+    assert pd.isna(records[2]["population_density"])
+    assert records[2]["access_status"] == "Accessible"
 
 
 def test_get_population_density_dict_reads_in_batches(tmp_path):

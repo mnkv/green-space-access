@@ -29,19 +29,24 @@ def process_data(config, output_dir, region=None, batch_size=10):
     batch_number = 0
     for centroid_nodes in _iter_population_centroid_batches(graph_walk, config, batch_size):
         centroid_distances = _get_centroid_access_distances(distances, centroid_nodes)
-        rows = [
-            {
-                "centroid_id": centroid_id,
-                "walking_distance_m": distance,
-                "population_density": densities.get(centroid_id),
-                "access_status": "Accessible" if distance is not None else "NotAccessible",
-            }
-            for centroid_id, distance in centroid_distances.items()
-        ]
-        _write_access_batch(output_root, pd.DataFrame(rows), batch_number)
+        batch = _build_access_batch(centroid_distances, densities)
+        _write_access_batch(output_root, batch, batch_number)
         batch_number += 1
 
     return output_root
+
+def _build_access_batch(centroid_distances, densities):
+    """Build a result DataFrame for one batch of centroid distances and densities."""
+    rows = [
+        {
+            "centroid_id": centroid_id,
+            "walking_distance_m": distance,
+            "population_density": densities.get(centroid_id),
+            "access_status": "Accessible" if distance is not None else "NotAccessible",
+        }
+        for centroid_id, distance in centroid_distances.items()
+    ]
+    return pd.DataFrame(rows)
 
 def _get_population_density_dict(source, batch_size):
     """Load population density values into a centroid ID lookup dictionary."""
