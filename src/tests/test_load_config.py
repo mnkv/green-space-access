@@ -10,7 +10,7 @@ def config_file(tmp_path):
     path.write_text(
         json.dumps(
             {
-                "green_space_access_path": {
+                "green_space_access": {
                     "path": "datasets/access_points.gpkg",
                     "id_column": "id",
                     "geometry_column": "geometry",
@@ -29,9 +29,9 @@ def config_file(tmp_path):
 def test_loads_dataset_path(config_file):
     config = load_config(config_file)
 
-    assert config.green_space_access_path.path == "datasets/access_points.gpkg"
-    assert config.green_space_access_path.id_column == "id"
-    assert config.green_space_access_path.geometry_column == "geometry"
+    assert config.green_space_access.path == "datasets/access_points.gpkg"
+    assert config.green_space_access.id_column == "id"
+    assert config.green_space_access.geometry_column == "geometry"
     assert config.population_centroids.path == "datasets/population_centroids.shp"
     assert config.population_centroids.id_column == "id"
     assert config.population_centroids.geometry_column == "geometry"

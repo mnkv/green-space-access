@@ -1,0 +1,135 @@
+""" Geospatial processing of data."""
+
+import geopandas as gpd
+import osmnx as ox
+import networkx as nx
+import pandas as pd
+import pyogrio
+import pyarrow.parquet as pq
+from pathlib import Path
+import shutil
+
+def process_data(config, output_dir, region=None, batch_size=10):
+    """Write centroid distances and densities as partitioned Parquet output."""
+    if region is None:
+        raise ValueError("region must be provided")
+    if batch_size <= 0:
+        raise ValueError("batch_size must be greater than zero")
+
+    graph_walk = ox.project_graph(ox.graph_from_place(region, network_type="walk"), to_crs="EPSG:27700")
+    green_access_points_gdf = gpd.read_file(config.green_space_access.path, columns=[config.green_space_access.id_column, "geometry"]).to_crs(graph_walk.graph["crs"])
+    distances = _get_distances(graph_walk, green_access_points_gdf)
+    densities = _get_population_density_dict(config.population_density, batch_size)
+
+    output_root = Path(output_dir) / "centroid_access"
+    if output_root.exists():
+        shutil.rmtree(output_root)
+    output_root.mkdir(parents=True)
+
+    batch_number = 0
+    for centroid_nodes in _iter_population_centroid_batches(graph_walk, config, batch_size):
+        centroid_distances = _get_centroid_access_distances(distances, centroid_nodes)
+        batch = _build_access_batch(centroid_distances, densities)
+        _write_access_batch(output_root, batch, batch_number)
+        batch_number += 1
+
+    return output_root
+
+def _build_access_batch(centroid_distances, densities):
+    """Build a result DataFrame for one batch of centroid distances and densities."""
+    rows = [
+        {
+            "centroid_id": centroid_id,
+            "walking_distance_m": distance,
+            "population_density": densities.get(centroid_id),
+            "access_status": "Accessible" if distance is not None else "NotAccessible",
+        }
+        for centroid_id, distance in centroid_distances.items()
+    ]
+    return pd.DataFrame(rows)
+
+def _get_population_density_dict(source, batch_size):
+    """Load population density values into a centroid ID lookup dictionary."""
+    density_by_id = {}
+    path = Path(source.path)
+
+    if path.suffix.lower() == ".parquet":
+        parquet_file = pq.ParquetFile(path)
+        for batch in parquet_file.iter_batches(
+            batch_size=batch_size,
+            columns=[source.id_column, source.value],
+        ):
+            frame = batch.to_pandas()
+            density_by_id.update(
+                zip(frame[source.id_column], frame[source.value])
+            )
+        return density_by_id
+
+    feature_count = pyogrio.read_info(path)["features"]
+    for start in range(0, feature_count, batch_size):
+        frame = gpd.read_file(
+            path,
+            rows=slice(start, start + batch_size),
+            columns=[source.id_column, source.value],
+        )
+        density_by_id.update(
+            zip(frame[source.id_column], frame[source.value])
+        )
+    return density_by_id
+
+def _write_access_batch(output_root, batch, batch_number):
+    """Write a centroid batch to its accessible or inaccessible Parquet partition."""
+    for access_status, partition in batch.groupby("access_status", sort=False):
+        partition_dir = output_root / f"access_status={access_status}"
+        partition_dir.mkdir(parents=True, exist_ok=True)
+        partition.to_parquet(
+            partition_dir / f"part-{batch_number:05d}.parquet",
+            index=False,
+        )
+
+def _get_centroid_access_distances(distances, centroid_nodes):
+    """Map centroid IDs to their shortest walking distance or None."""
+    return {
+        centroid_id: distances.get(node_id)
+        for centroid_id, node_id in centroid_nodes.items()
+    }
+
+def _get_distances(graph, points):
+    """Find each reachable network node within the 800 metre access cutoff."""
+    node_ids = set(ox.distance.nearest_nodes(
+        graph,
+        X=points.geometry.x,
+        Y=points.geometry.y,
+        ))
+
+    distances = nx.multi_source_dijkstra_path_length(
+        graph.reverse(copy=False), 
+        sources=node_ids,
+        cutoff=800,
+        weight="length",
+    )
+
+    return distances
+
+def _iter_population_centroid_batches(graph, config, batch_size):
+    """Yield dictionaries that snap one batch of centroid IDs to network nodes."""
+    if batch_size <= 0:
+        raise ValueError("batch_size must be greater than zero")
+
+    source = config.population_centroids
+    feature_count = pyogrio.read_info(source.path)["features"]
+
+    for start in range(0, feature_count, batch_size):
+        population_centroids = gpd.read_file(
+            source.path,
+            rows=slice(start, start + batch_size),
+            columns=[source.id_column, "geometry"],
+        ).to_crs(graph.graph["crs"])
+
+        node_ids = ox.distance.nearest_nodes(
+            graph,
+            X=population_centroids.geometry.x,
+            Y=population_centroids.geometry.y,
+        )
+
+        yield dict(zip(population_centroids[source.id_column], node_ids))
