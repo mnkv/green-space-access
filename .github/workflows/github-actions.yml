@@ -1,29 +1,149 @@
 name: green-space-access
 
-env: 
-    PYTHON_VERSION: "3.14"
-    UV_DOWNLOAD: astral-sh/setup-uv@v6
-on: [push, pull_request]
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
 
 jobs:
-  lint:
+  build:
+    if: github.event_name != 'pull_request' || github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.project.outputs.version }}
+      release_enabled: ${{ steps.project.outputs.release_enabled }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - uses: astral-sh/setup-uv@v6
-      - name: Lint
-        run: uv run --with pytest --with ruff ruff check src --select E9,F63,F7,F82
+      - name: Read project version
+        id: project
+        shell: bash
+        run: |
+          version="$(uv version --short)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a stable version in MAJOR.MINOR.PATCH format, got: $version" >&2
+            exit 1
+          fi
 
-  test:
+          major="${version%%.*}"
+          if (( major >= 1 )); then
+            release_enabled=true
+          else
+            release_enabled=false
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release_enabled=$release_enabled" >> "$GITHUB_OUTPUT"
+      - name: Build distributions
+        run: uv build
+      - name: Save distributions for release
+        if: github.event_name == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-distributions
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  lint:
+    if: github.event_name != 'pull_request' || github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.14"
+          python-version: ${{ env.PYTHON_VERSION }}
       - uses: astral-sh/setup-uv@v6
-      - name: Test
-        run: uv run --with pytest --with ruff pytest
+      - name: Ruff lint
+        run: uv run --with ruff ruff check src --select E9,F63,F7,F82
+
+  test:
+    if: github.event_name != 'pull_request' || github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v6
+      - name: Run tests
+        run: uv run --with pytest pytest
+
+  version-and-tag:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.release_enabled == 'true'
+    needs: [build, lint, test]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v6
+      - name: Check for initial stable version tag
+        id: stable-tag
+        shell: bash
+        run: |
+          if git tag --list | grep -Eq '^v[1-9][0-9]*\.[0-9]+\.[0-9]+$'; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No stable release tag exists yet; create the initial v1.0.0 tag manually."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Bump version and create tag
+        if: steps.stable-tag.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --group release semantic-release -v version --no-changelog --no-vcs-release
+
+  publish-release:
+    if: github.event_name == 'release' && github.event.action == 'published'
+    needs: [build, lint, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-distributions
+          path: dist
+      - name: Verify release tag matches package version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          expected_tag="v${VERSION}"
+          if [[ "$RELEASE_TAG" != "$expected_tag" ]]; then
+            echo "Release tag $RELEASE_TAG does not match package version $expected_tag." >&2
+            exit 1
+          fi
+      - name: Upload distributions to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" dist/* --clobber
