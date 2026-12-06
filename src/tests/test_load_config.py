@@ -78,3 +78,24 @@ def test_rejects_invalid_walking_distance(config_file, distance):
 
     with pytest.raises(ValueError, match=r"analysis.max_walking_distance_m"):
         load_config(config_file)
+
+
+@pytest.mark.parametrize(
+    ("section", "unexpected_key"),
+    [
+        (None, "unexpected"),
+        ("green_space_access", "unexpected"),
+        ("population_centroids", "unexpected"),
+        ("population_density", "unexpected"),
+        ("population_counts", "unexpected"),
+        ("analysis", "max_walking_distnace_m"),
+    ],
+)
+def test_rejects_unknown_config_key(config_file, section, unexpected_key):
+    data = json.loads(config_file.read_text())
+    target = data if section is None else data.setdefault(section, {})
+    target[unexpected_key] = 1000
+    config_file.write_text(json.dumps(data))
+
+    with pytest.raises(ValueError, match=unexpected_key):
+        load_config(config_file)
