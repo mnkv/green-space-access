@@ -10,6 +10,7 @@ requires-python = ">=3.14"
 dependencies = [
     "cyclopts",
     "geopandas>=1.2.0",
+    "jsonschema>=4",
     "osmnx>=2.1.1",
     "pandas>=3.1.1",
     "pathlib>=1.0.1",
@@ -27,6 +28,9 @@ green-space-access = "cli.main:app"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["cli*", "green_space_access*"]
+
+[tool.setuptools.package-data]
+green_space_access = ["config.schema.json"]
 
 [tool.semantic_release]
 commit_parser = "conventional"
