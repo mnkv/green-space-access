@@ -24,6 +24,7 @@ def load_config(path: str | Path) -> LoadConfig:
         raise ValueError(f"{path}: {field}: {error.message}") from error
 
     distance = schema["properties"]["analysis"]["properties"]["max_walking_distance_m"]
+    # Create the analysis section if absent, then fill in a missing distance.
     data.setdefault("analysis", {}).setdefault(
         "max_walking_distance_m", distance["default"]
     )

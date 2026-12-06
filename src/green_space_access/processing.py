@@ -18,7 +18,9 @@ def process_data(config, output_dir, region=None, batch_size=10):
 
     graph_walk = ox.project_graph(ox.graph_from_place(region, network_type="walk"), to_crs="EPSG:27700")
     green_access_points_gdf = gpd.read_file(config.green_space_access.path, columns=[config.green_space_access.id_column, "geometry"]).to_crs(graph_walk.graph["crs"])
-    distances = _get_distances(graph_walk, green_access_points_gdf)
+    distances = _get_distances(
+        graph_walk, green_access_points_gdf, config.analysis.max_walking_distance_m
+    )
     densities = _get_population_density_dict(config.population_density, batch_size)
 
     output_root = Path(output_dir) / "centroid_access"
@@ -94,8 +96,8 @@ def _get_centroid_access_distances(distances, centroid_nodes):
         for centroid_id, node_id in centroid_nodes.items()
     }
 
-def _get_distances(graph, points):
-    """Find each reachable network node within the 800 metre access cutoff."""
+def _get_distances(graph, points, cutoff):
+    """Find distances to the nearest entrance within the cutoff in metres."""
     node_ids = set(ox.distance.nearest_nodes(
         graph,
         X=points.geometry.x,
@@ -105,7 +107,7 @@ def _get_distances(graph, points):
     distances = nx.multi_source_dijkstra_path_length(
         graph.reverse(copy=False), 
         sources=node_ids,
-        cutoff=800,
+        cutoff=cutoff,
         weight="length",
     )
 

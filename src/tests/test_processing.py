@@ -43,18 +43,16 @@ def access_points():
     )
 
 
-def test_get_distances_returns_nearest_access_distance_with_800m_cutoff(
-    graph, access_points
-):
-    """Verify nearest distances are returned while excluding nodes beyond 800 metres."""
-    distances = _get_distances(graph, access_points)
-
-    assert distances == {
-        101: 0,
-        202: 0,
-        1: 300,
-        2: 800,
-    }
+@pytest.mark.parametrize(
+    ("cutoff", "expected"),
+    [
+        (800, {101: 0, 202: 0, 1: 300, 2: 800}),
+        (801, {101: 0, 202: 0, 1: 300, 2: 800, 3: 801}),
+    ],
+)
+def test_get_distances_respects_cutoff(graph, access_points, cutoff, expected):
+    """Include routes at the cutoff and exclude routes beyond it."""
+    assert _get_distances(graph, access_points, cutoff) == expected
 
 
 def test_get_centroid_access_distances_maps_missing_nodes_to_none():

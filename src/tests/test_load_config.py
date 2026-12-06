@@ -53,12 +53,21 @@ def test_defaults_to_800_metres(config_file):
     assert load_config(config_file).analysis.max_walking_distance_m == 800
 
 
-def test_accepts_custom_walking_distance(config_file):
+def test_defaults_to_800_metres_with_empty_analysis(config_file):
     data = json.loads(config_file.read_text())
-    data["analysis"] = {"max_walking_distance_m": 1000}
+    data["analysis"] = {}
     config_file.write_text(json.dumps(data))
 
-    assert load_config(config_file).analysis.max_walking_distance_m == 1000
+    assert load_config(config_file).analysis.max_walking_distance_m == 800
+
+
+@pytest.mark.parametrize("distance", [1000, 625.5])
+def test_accepts_custom_walking_distance(config_file, distance):
+    data = json.loads(config_file.read_text())
+    data["analysis"] = {"max_walking_distance_m": distance}
+    config_file.write_text(json.dumps(data))
+
+    assert load_config(config_file).analysis.max_walking_distance_m == distance
 
 
 def test_rejects_missing_required_field(config_file):

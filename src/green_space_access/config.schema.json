@@ -12,11 +12,11 @@
   "properties": {
     "green_space_access": {
       "description": "Points representing entrances to eligible green spaces.",
-      "$ref": "#/$defs/point_source"
+      "$ref": "#/$defs/geometry_source"
     },
     "population_centroids": {
       "description": "Representative points with a unique ID for each study area.",
-      "$ref": "#/$defs/point_source"
+      "$ref": "#/$defs/geometry_source"
     },
     "population_density": {
       "description": "Density values and their units, keyed by study area ID.",
@@ -50,7 +50,7 @@
       "type": "string",
       "minLength": 1
     },
-    "point_source": {
+    "geometry_source": {
       "type": "object",
       "additionalProperties": false,
       "required": ["path", "id_column", "geometry_column"],
