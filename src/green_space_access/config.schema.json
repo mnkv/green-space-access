@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Green-space access configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "green_space_access",
+    "population_centroids",
+    "population_density",
+    "population_counts"
+  ],
+  "properties": {
+    "green_space_access": {
+      "description": "Points representing entrances to eligible green spaces.",
+      "$ref": "#/$defs/geometry_source"
+    },
+    "population_centroids": {
+      "description": "Representative points with a unique ID for each study area.",
+      "$ref": "#/$defs/geometry_source"
+    },
+    "population_density": {
+      "description": "Density values and their units, keyed by study area ID.",
+      "$ref": "#/$defs/value_source",
+      "unevaluatedProperties": false,
+      "required": ["units"],
+      "properties": {
+        "units": { "$ref": "#/$defs/nonempty_string" }
+      }
+    },
+    "population_counts": {
+      "description": "Resident counts keyed by study area ID.",
+      "$ref": "#/$defs/value_source",
+      "unevaluatedProperties": false
+    },
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_walking_distance_m": {
+          "description": "Maximum walking-network distance in metres.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 800
+        }
+      }
+    }
+  },
+  "$defs": {
+    "nonempty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "geometry_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "id_column", "geometry_column"],
+      "properties": {
+        "path": { "$ref": "#/$defs/nonempty_string" },
+        "id_column": { "$ref": "#/$defs/nonempty_string" },
+        "geometry_column": { "$ref": "#/$defs/nonempty_string" }
+      }
+    },
+    "value_source": {
+      "type": "object",
+      "required": ["path", "id_column", "value"],
+      "properties": {
+        "path": { "$ref": "#/$defs/nonempty_string" },
+        "id_column": { "$ref": "#/$defs/nonempty_string" },
+        "value": {
+          "description": "Name of the column containing the metric.",
+          "$ref": "#/$defs/nonempty_string"
+        }
+      }
+    }
+  }
+}
