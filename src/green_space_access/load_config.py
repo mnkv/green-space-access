@@ -5,9 +5,40 @@ from __future__ import annotations
 import json
 from importlib.resources import files
 from pathlib import Path
+from typing import Any
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
+
+
+def _read_schema() -> dict[str, Any]:
+    schema_file = files("green_space_access").joinpath("config.schema.json")
+    return json.loads(schema_file.read_text(encoding="utf-8"))
+
+
+def config_template() -> dict[str, Any]:
+    """Build an editable configuration from the packaged schema."""
+    schema = _read_schema()
+    definitions = schema["$defs"]
+
+    def template_value(field: dict[str, Any], name: str) -> Any:
+        if "$ref" in field:
+            definition = definitions[field["$ref"].removeprefix("#/$defs/")]
+            properties = definition.get("properties", {}) | field.get("properties", {})
+            field = definition | field | {"properties": properties}
+
+        if "default" in field:
+            return field["default"]
+        if field["type"] == "object":
+            return {
+                key: template_value(value, key)
+                for key, value in field["properties"].items()
+            }
+        if field["type"] == "string":
+            return f"<{name}>"
+        raise ValueError(f"No template value for {name!r} in the config schema")
+
+    return template_value(schema, "config")
 
 
 def load_config(path: str | Path) -> LoadConfig:
@@ -15,8 +46,7 @@ def load_config(path: str | Path) -> LoadConfig:
     with open(path, encoding="utf-8") as file:
         data = json.load(file)
 
-    schema_file = files("green_space_access").joinpath("config.schema.json")
-    schema = json.loads(schema_file.read_text(encoding="utf-8"))
+    schema = _read_schema()
     try:
         Draft202012Validator(schema).validate(data)
     except ValidationError as error:
