@@ -1,10 +1,10 @@
 import json
+from pathlib import Path
+from typing import Annotated
 
 import cyclopts
+from green_space_access import main as workflow
 from green_space_access.load_config import config_template
-from green_space_access.main import run as run_workflow
-
-from pathlib import Path
 
 app = cyclopts.App()
 
@@ -19,21 +19,24 @@ def get_config_template() -> None:
 def run(
     config_path: Path,
     output_path: Path,
-    region: str = None,
+    region: Annotated[str, cyclopts.Parameter(name="--region")],
 ):
-    run_workflow(config_path, output_path, region)
+    workflow.run(config_path, output_path, region)
+
 
 @app.command
 def run_processing(
     config_path: Path,
     output_path: Path,
-    region: str = None,
+    region: Annotated[str, cyclopts.Parameter(name="--region")],
 ):
-    run_processing(config_path, output_path, region)
+    workflow.run_processing(config_path, output_path, region)
+
 
 @app.command
 def run_analyse_data(access_data: Path):
-    run_analyse_data(access_data)
+    workflow.run_analyse(access_data)
+
 
 if __name__ == "__main__":
     app()

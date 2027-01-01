@@ -10,7 +10,7 @@ def run(config_path, output_dir, region=None):
 
 def run_processing(config_path, output_dir, region=None):
     config = load_config(config_path)
-    process_data(config, output_dir, region)
+    return process_data(config, output_dir, region)
 
 def run_analyse(access_data: Path):
     analyse_data(access_data)
