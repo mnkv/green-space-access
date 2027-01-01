@@ -7,14 +7,24 @@ import pandas as pd
 import pyogrio
 import pyarrow.parquet as pq
 from pathlib import Path
-import shutil
+from tempfile import TemporaryDirectory
 
-def process_data(config, output_dir, region=None, batch_size=10):
-    """Write centroid distances and densities as partitioned Parquet output."""
-    if region is None:
+def process_data(config, output_dir, region=None, batch_size=10, *, overwrite=False):
+    """Write centroid distances and densities as one Parquet file per batch."""
+    if not region or not region.strip():
         raise ValueError("region must be provided")
     if batch_size <= 0:
         raise ValueError("batch_size must be greater than zero")
+
+    output_root = Path(output_dir) / "centroid_access"
+    if output_root.is_symlink() or (output_root.exists() and not output_root.is_dir()):
+        raise ValueError(f"Expected a directory at {output_root}")
+    if output_root.exists() and not overwrite:
+        raise FileExistsError(f"{output_root} already exists. Use --overwrite to replace it.")
+    for name in ("green_space_access", "population_centroids", "population_density"):
+        path = Path(getattr(config, name).path)
+        if not path.exists():
+            raise FileNotFoundError(f"{name}.path: {path} does not exist")
 
     graph_walk = ox.project_graph(ox.graph_from_place(region, network_type="walk"), to_crs="EPSG:27700")
     green_access_points_gdf = gpd.read_file(config.green_space_access.path, columns=[config.green_space_access.id_column, "geometry"]).to_crs(graph_walk.graph["crs"])
@@ -23,19 +33,41 @@ def process_data(config, output_dir, region=None, batch_size=10):
     )
     densities = _get_population_density_dict(config.population_density, batch_size)
 
-    output_root = Path(output_dir) / "centroid_access"
-    if output_root.exists():
-        shutil.rmtree(output_root)
-    output_root.mkdir(parents=True)
+    output_root.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_root.parent) as directory:
+        staged = Path(directory) / "new"
+        staged.mkdir()
+        batches = _iter_population_centroid_batches(graph_walk, config, batch_size)
+        for batch_number, centroid_nodes in enumerate(batches):
+            centroid_distances = _get_centroid_access_distances(distances, centroid_nodes)
+            batch = _build_access_batch(centroid_distances, densities)
+            _write_access_batch(staged, batch, batch_number)
 
-    batch_number = 0
-    for centroid_nodes in _iter_population_centroid_batches(graph_walk, config, batch_size):
-        centroid_distances = _get_centroid_access_distances(distances, centroid_nodes)
-        batch = _build_access_batch(centroid_distances, densities)
-        _write_access_batch(output_root, batch, batch_number)
-        batch_number += 1
-
+        lock = output_root.with_name(".centroid_access.lock")
+        lock.mkdir()
+        try:
+            _publish_results(staged, output_root, overwrite)
+        finally:
+            lock.rmdir()
     return output_root
+
+
+def _publish_results(staged, output_root, overwrite):
+    if not output_root.exists():
+        staged.rename(output_root)
+        return
+    if not overwrite:
+        raise FileExistsError(f"{output_root} already exists. Use --overwrite to replace it.")
+    if output_root.is_symlink() or not output_root.is_dir():
+        raise ValueError(f"Expected a directory at {output_root}")
+    backup = output_root.with_name(f".centroid_access-{staged.parent.name}")
+    output_root.rename(backup)
+    try:
+        staged.rename(output_root)
+    except OSError:
+        backup.rename(output_root)
+        raise
+    backup.rename(staged.parent / "previous")
 
 def _build_access_batch(centroid_distances, densities):
     """Build a result DataFrame for one batch of centroid distances and densities."""
@@ -80,14 +112,8 @@ def _get_population_density_dict(source, batch_size):
     return density_by_id
 
 def _write_access_batch(output_root, batch, batch_number):
-    """Write a centroid batch to its accessible or inaccessible Parquet partition."""
-    for access_status, partition in batch.groupby("access_status", sort=False):
-        partition_dir = output_root / f"access_status={access_status}"
-        partition_dir.mkdir(parents=True, exist_ok=True)
-        partition.to_parquet(
-            partition_dir / f"part-{batch_number:05d}.parquet",
-            index=False,
-        )
+    """Keep access status in each file so the entire directory can be read together."""
+    batch.to_parquet(output_root / f"part-{batch_number:05d}.parquet", index=False)
 
 def _get_centroid_access_distances(distances, centroid_nodes):
     """Map centroid IDs to their shortest walking distance or None."""

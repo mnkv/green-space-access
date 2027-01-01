@@ -4,6 +4,7 @@ import pytest
 import pandas as pd
 from types import SimpleNamespace
 
+from green_space_access import processing
 from green_space_access.processing import (
     _build_access_batch,
     _get_centroid_access_distances,
@@ -12,6 +13,43 @@ from green_space_access.processing import (
     _iter_population_centroid_batches,
     _write_access_batch,
 )
+
+
+def test_overwrite_preserves_previous_results_on_failure(tmp_path, monkeypatch, graph):
+    output = tmp_path / "centroid_access"
+    output.mkdir()
+    previous = output / "previous"
+    previous.touch()
+    source = SimpleNamespace(path=tmp_path, id_column="id")
+    config = SimpleNamespace(
+        green_space_access=source,
+        population_centroids=source,
+        population_density=source,
+        analysis=SimpleNamespace(max_walking_distance_m=800),
+    )
+    with pytest.raises(FileExistsError, match="--overwrite"):
+        processing.process_data(config, tmp_path, "Leeds")
+
+    monkeypatch.setattr(processing.ox, "graph_from_place", lambda *args, **kwargs: graph)
+    monkeypatch.setattr(processing.ox, "project_graph", lambda *args, **kwargs: graph)
+    monkeypatch.setattr(gpd, "read_file", lambda *args, **kwargs: gpd.GeoDataFrame(
+        geometry=gpd.points_from_xy([530000], [180000]), crs="EPSG:27700"
+    ))
+    monkeypatch.setattr(processing, "_get_distances", lambda *args: {1: 100})
+    monkeypatch.setattr(processing, "_get_population_density_dict", lambda *args: {"A": 10})
+
+    def failing_batches(*args):
+        yield {"A": 1}
+        raise OSError("batch failed")
+
+    monkeypatch.setattr(processing, "_iter_population_centroid_batches", failing_batches)
+    with pytest.raises(OSError, match="batch failed"):
+        processing.process_data(config, tmp_path, "Leeds", overwrite=True)
+    assert previous.exists()
+    monkeypatch.setattr(processing, "_iter_population_centroid_batches", lambda *args: [{"A": 1}])
+    processing.process_data(config, tmp_path, "Leeds", overwrite=True)
+    assert not previous.exists()
+    assert list(output.rglob("*.parquet"))
 
 
 @pytest.fixture
@@ -119,8 +157,7 @@ def test_get_population_density_dict_reads_in_batches(tmp_path):
     }
 
 
-def test_write_access_batch_partitions_output(tmp_path):
-    """Verify batches are written to separate access-status Parquet directories."""
+def test_write_access_batch_flat_output(tmp_path):
     batch = pd.DataFrame(
         {
             "centroid_id": ["area-1", "area-2"],
@@ -132,14 +169,11 @@ def test_write_access_batch_partitions_output(tmp_path):
 
     _write_access_batch(tmp_path, batch, 0)
 
-    accessible = pd.read_parquet(
-        tmp_path / "access_status=Accessible" / "part-00000.parquet"
-    )
-    not_accessible = pd.read_parquet(
-        tmp_path / "access_status=NotAccessible" / "part-00000.parquet"
-    )
-    assert accessible["centroid_id"].tolist() == ["area-1"]
-    assert not_accessible["centroid_id"].tolist() == ["area-2"]
+    pd.testing.assert_frame_equal(pd.read_parquet(tmp_path / "part-00000.parquet"), batch)
+    second = batch.iloc[:1].assign(centroid_id="area-3")
+    _write_access_batch(tmp_path, second, 1)
+    expected = pd.concat([batch, second], ignore_index=True)
+    pd.testing.assert_frame_equal(pd.read_parquet(tmp_path), expected)
 
 
 def test_iter_population_centroid_batches_reads_batches_and_snaps_them(
